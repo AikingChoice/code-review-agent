@@ -1,43 +1,180 @@
-"""CodeReviewAgent：编排审查→记忆→修复的完整流程。"""
-from langchain.agents import create_tool_calling_agent, AgentExecutor
-from langchain.prompts import ChatPromptTemplate
-from langchain_community.chat_models import ChatOllama
+"""
+Code Review Agent - 基于 LangGraph 状态机
 
-from src.tools.claude_review_tool import claude_review_code
-from src.tools.codex_tool import codex_fix_code
-from src.memory.chroma_store import CodeReviewMemory
+主要思路：
+1. 分析代码类型和结构
+2. 多维度审查（语法、安全、可读性、性能）
+3. 生成修复建议
+4. 支持对话历史记忆
+
+状态流转：
+analyze -> syntax_check -> review -> (fix) -> format -> END
+"""
+import re
+from typing import TypedDict, Annotated
+from langgraph.graph import StateGraph, END
+from langgraph.prebuilt import create_react_agent
+from langchain_openai import ChatOpenAI
+from dotenv import load_dotenv
+
+from ..memory.history import ConversationMemory
+from .nodes import (
+    analyze_code,
+    syntax_check,
+    review_code,
+    generate_fix,
+    format_code,
+    should_fix,
+)
+from .edges import route_next
+
+load_dotenv()
+
+# 定义 Agent 状态
+class AgentState(TypedDict):
+    messages: Annotated[list, lambda x, y: x + y]
+    code: str
+    language: str
+    issues: list
+    fixed_code: str
+    output: str
+    history: dict  # 记忆上下文
 
 
 class CodeReviewAgent:
-    """代码审查与修复 Agent。"""
+    """代码审查 Agent，基于 LangGraph 状态机编排工具调用"""
 
-    def __init__(self, model: str = "qwen2.5:7b"):
-        self.llm = ChatOllama(model=model, temperature=0.1)
-        self.memory = CodeReviewMemory()
-        self.tools = [claude_review_code, codex_fix_code]
-        self.agent = self._build_agent()
+    def __init__(self, model: str = "gpt-4o-mini", provider: str = "openai"):
+        self.memory = ConversationMemory(max_history=10)
+        self.model = model
+        self.provider = provider
+        self._llm = None
+        self._graph = None
+        self._build_graph()
 
-    def _build_agent(self):
-        prompt = ChatPromptTemplate.from_messages([
-            ("system", "你是代码审查助手。按顺序：先用 claude_review_code 审查代码，"
-                       "再用 codex_fix_code 根据审查结果修复代码。最后给出总结。"),
-            ("human", "{input}"),
-            ("placeholder", "{agent_scratchpad}"),
-        ])
-        agent = create_tool_calling_agent(self.llm, self.tools, prompt)
-        return AgentExecutor(agent=agent, tools=self.tools, verbose=True)
+    @property
+    def llm(self):
+        """懒加载 LLM"""
+        if self._llm is None:
+            if self.provider == "deepseek":
+                self._llm = ChatOpenAI(
+                    model=self.model,
+                    api_key=None,  # 从环境变量读取
+                    base_url="https://api.deepseek.com",
+                    temperature=0.1,
+                )
+            else:
+                self._llm = ChatOpenAI(
+                    model=self.model,
+                    temperature=0.1,
+                )
+        return self._llm
 
-    def review_and_fix(self, code: str) -> dict:
-        """对一段代码执行审查→修复流程。"""
-        # 先查历史相似错误
-        similar = self.memory.query_similar_errors(code)
-        history_hint = ""
-        if similar:
-            history_hint = "历史相似错误提醒：\n" + "\n".join(
-                f"- [{e['error_type']}] {e['suggestion']}" for e in similar
-            )
+    def _build_graph(self):
+        """构建状态机图"""
+        graph = StateGraph(AgentState)
 
-        result = self.agent.invoke({
-            "input": f"{history_hint}\n\n待审查代码：\n{code}" if history_hint else f"待审查代码：\n{code}"
-        })
-        return result
+        # 注册节点
+        graph.add_node("analyze", lambda state: analyze_code(state, self.llm))
+        graph.add_node("syntax_check", lambda state: syntax_check(state, self.llm))
+        graph.add_node("review", lambda state: review_code(state, self.llm))
+        graph.add_node("fix", lambda state: generate_fix(state, self.llm))
+        graph.add_node("format", lambda state: format_code(state, self.llm))
+
+        # 起点
+        graph.set_entry_point("analyze")
+
+        # 条件边
+        graph.add_conditional_edges(
+            "syntax_check",
+            route_next,
+            {
+                "review": "review",
+                "fix": "fix",
+            }
+        )
+
+        graph.add_conditional_edges(
+            "review",
+            should_fix,
+            {
+                "fix": "fix",
+                "format": "format",
+            }
+        )
+
+        # 固定边
+        graph.add_edge("fix", "format")
+        graph.add_edge("format", END)
+
+        self._graph = graph.compile()
+
+    def review(self, code: str, need_fix: bool = True) -> dict:
+        """
+        审查代码
+
+        Args:
+            code: 待审查的代码
+            need_fix: 是否需要生成修复代码
+
+        Returns:
+            dict: 包含 issues、fixed_code、output 等
+        """
+        # 获取历史上下文
+        history_context = self.memory.get_context()
+
+        # 初始化状态
+        initial_state = {
+            "messages": [],
+            "code": code,
+            "language": self._detect_language(code),
+            "issues": [],
+            "fixed_code": "",
+            "output": "",
+            "history": {"context": history_context},
+        }
+
+        # 执行图
+        result = self._graph.invoke(initial_state)
+
+        # 更新记忆
+        self.memory.add(
+            user_msg=f"审查代码 (语言: {result.get('language', 'unknown')})",
+            assistant_msg=result.get("output", "")
+        )
+
+        return {
+            "language": result.get("language"),
+            "issues": result.get("issues", []),
+            "fixed_code": result.get("fixed_code", ""),
+            "output": result.get("output", ""),
+        }
+
+    def _detect_language(self, code: str) -> str:
+        """简单检测代码语言"""
+        code_lower = code.lower()
+        if "import " in code_lower or "def " in code_lower:
+            return "python"
+        if "function" in code_lower or "const " in code_lower or "let " in code_lower:
+            return "javascript"
+        if "public class" in code_lower or "package " in code_lower:
+            return "java"
+        if "fn main" in code_lower or "println!" in code_lower:
+            return "rust"
+        return "unknown"
+
+    def chat(self, user_input: str) -> str:
+        """支持多轮对话"""
+        history = self.memory.get_context()
+        response = self.llm.invoke(
+            f"历史上下文：\n{history}\n\n用户：{user_input}"
+        )
+        self.memory.add(user_input, response.content)
+        return response.content
+
+
+# 快捷函数
+def quick_review(code: str, model: str = "gpt-4o-mini") -> dict:
+    """快速审查代码"""
+    agent = CodeReviewAgent(model=model)
+    return agent.review(code)

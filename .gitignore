@@ -18,10 +18,23 @@ env/
 # Environment
 .env
 .env.local
+.env.*.local
+
+# API Keys (NEVER commit these)
+*.pem
+*.key
 
 # ChromaDB persistent storage
 .chroma_data/
 
+# Test outputs
+.pytest_cache/
+.coverage
+htmlcov/
+
 # OS
 .DS_Store
 Thumbs.db
+
+# Logs
+*.log

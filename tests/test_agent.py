@@ -21,6 +21,11 @@ class FakeLLM:
         return FakeResponse(self.content)
 
 
+class FailingLLM:
+    def invoke(self, prompt):
+        raise RuntimeError("provider unavailable")
+
+
 class TestSyntaxCheck:
     """语法检查测试"""
 
@@ -161,6 +166,47 @@ class TestAgent:
 
         assert any(issue.get("category") == "sensitive-info" for issue in result["issues"])
         assert agent._llm.calls == 1
+
+    def test_deepseek_configuration_uses_environment(self, monkeypatch):
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+        monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://example.invalid/v1")
+        agent = CodeReviewAgent(
+            model="deepseek/deepseek-chat",
+            provider="deepseek",
+        )
+
+        llm = agent.llm
+
+        assert llm.model_name == "deepseek-chat"
+        assert llm.openai_api_base == "https://example.invalid/v1"
+        assert llm.openai_api_key.get_secret_value() == "test-key"
+
+    def test_deepseek_configuration_requires_api_key(self, monkeypatch):
+        monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+        agent = CodeReviewAgent(model="deepseek-chat", provider="deepseek")
+
+        with pytest.raises(ValueError, match="DEEPSEEK_API_KEY"):
+            _ = agent.llm
+
+    def test_llm_failure_keeps_deterministic_report(self):
+        agent = CodeReviewAgent()
+        agent._llm = FailingLLM()
+
+        result = agent.review('password = "admin123"', need_fix=False)
+
+        assert any(issue.get("category") == "sensitive-info" for issue in result["issues"])
+        assert "降级状态" in result["output"]
+        assert "provider unavailable" in result["output"]
+
+    def test_missing_deepseek_key_keeps_deterministic_report(self, monkeypatch):
+        monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+        agent = CodeReviewAgent(model="deepseek-chat", provider="deepseek")
+
+        result = agent.review('password = "admin123"', need_fix=False)
+
+        assert any(issue.get("category") == "sensitive-info" for issue in result["issues"])
+        assert "降级状态" in result["output"]
+        assert "DEEPSEEK_API_KEY" in result["output"]
 
 
 if __name__ == "__main__":

@@ -4,6 +4,8 @@
 
 基于 LangGraph 的智能代码审查 Agent。它把代码分析、语法检查、多维度审查、修复生成和报告输出组织成显式状态图，用确定性工具处理语法与常见安全风险，再由 LLM 补充可读性、性能和最佳实践建议。
 
+> A resilient code-review workflow that combines deterministic AST/security tools with LLM-assisted review, explicit routing, graceful degradation, and automated tests.
+
 ## 工作流
 
 ```mermaid
@@ -29,7 +31,8 @@ flowchart LR
 - **LLM 代码审查**：从安全性、可读性、性能和最佳实践维度输出结构化问题。
 - **按需修复**：根据问题严重度进入修复节点，也可通过 `--no-fix` 只生成报告。
 - **上下文记忆**：保存最近的对话和审查摘要，支持连续追问。
-- **自动化测试**：14 项测试覆盖工具、路由、记忆和完整工作流。
+- **失败降级**：模型初始化、审查或修复不可用时，仍返回本地语法检查与安全扫描报告。
+- **自动化测试**：18 项测试覆盖工具、路由、模型配置、失败降级、记忆和完整工作流。
 
 ## 为什么使用 LangGraph
 
@@ -69,7 +72,7 @@ python -m src.main path/to/example.py --no-fix
 python -m pytest -q
 ```
 
-当前结果：`14 passed`。GitHub Actions 会在每次提交和 Pull Request 时自动执行测试。
+当前结果：`18 passed`。GitHub Actions 会在每次提交和 Pull Request 时自动执行测试。
 
 ## 状态设计
 

@@ -16,8 +16,8 @@ def main():
     parser = argparse.ArgumentParser(description="代码审查 Agent")
     parser.add_argument("file", nargs="?", help="要审查的代码文件")
     parser.add_argument("--code", "-c", help="直接传入代码片段")
-    parser.add_argument("--model", "-m", default="deepseek/deepseek-chat",
-                        help="模型名称 (默认: deepseek/deepseek-chat)")
+    parser.add_argument("--model", "-m", default="deepseek-chat",
+                        help="模型名称 (默认: deepseek-chat)")
     parser.add_argument("--no-fix", action="store_true",
                         help="只审查不生成修复")
     args = parser.parse_args()

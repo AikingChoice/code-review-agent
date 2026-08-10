@@ -10,6 +10,7 @@ Code Review Agent - 基于 LangGraph 状态机
 状态流转：
 analyze -> syntax_check -> review -> (fix) -> format -> END
 """
+import os
 from typing import TypedDict, Annotated
 from langgraph.graph import StateGraph, END
 from langchain_openai import ChatOpenAI
@@ -39,6 +40,7 @@ class AgentState(TypedDict):
     output: str
     history: dict  # 记忆上下文
     need_fix: bool
+    llm_error: str
 
 
 class CodeReviewAgent:
@@ -57,10 +59,14 @@ class CodeReviewAgent:
         """懒加载 LLM"""
         if self._llm is None:
             if self.provider == "deepseek":
+                api_key = os.getenv("DEEPSEEK_API_KEY")
+                if not api_key:
+                    raise ValueError("缺少 DEEPSEEK_API_KEY，请在 .env 中配置后重试")
+                model_name = self.model.removeprefix("deepseek/")
                 self._llm = ChatOpenAI(
-                    model=self.model,
-                    api_key=None,  # 从环境变量读取
-                    base_url="https://api.deepseek.com",
+                    model=model_name,
+                    api_key=api_key,
+                    base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
                     temperature=0.1,
                 )
             else:
@@ -75,12 +81,12 @@ class CodeReviewAgent:
         graph = StateGraph(AgentState)
 
         # 注册节点
-        graph.add_node("analyze", lambda state: analyze_code(state, self.llm))
-        graph.add_node("syntax_check", lambda state: syntax_check(state, self.llm))
-        graph.add_node("security_check", lambda state: security_check(state, self.llm))
-        graph.add_node("review", lambda state: review_code(state, self.llm))
-        graph.add_node("fix", lambda state: generate_fix(state, self.llm))
-        graph.add_node("format", lambda state: format_code(state, self.llm))
+        graph.add_node("analyze", lambda state: analyze_code(state, None))
+        graph.add_node("syntax_check", lambda state: syntax_check(state, None))
+        graph.add_node("security_check", lambda state: security_check(state, None))
+        graph.add_node("review", self._run_review_node)
+        graph.add_node("fix", self._run_fix_node)
+        graph.add_node("format", lambda state: format_code(state, None))
 
         # 起点
         graph.set_entry_point("analyze")
@@ -113,6 +119,28 @@ class CodeReviewAgent:
 
         self._graph = graph.compile()
 
+    def _run_review_node(self, state: AgentState) -> dict:
+        try:
+            llm = self.llm
+        except Exception as exc:
+            return {
+                **state,
+                "review_output": "",
+                "llm_error": f"LLM 初始化不可用: {exc}",
+            }
+        return review_code(state, llm)
+
+    def _run_fix_node(self, state: AgentState) -> dict:
+        try:
+            llm = self.llm
+        except Exception as exc:
+            return {
+                **state,
+                "fixed_code": state.get("code", ""),
+                "llm_error": f"LLM 初始化不可用: {exc}",
+            }
+        return generate_fix(state, llm)
+
     def review(self, code: str, need_fix: bool = True) -> dict:
         """
         审查代码
@@ -137,6 +165,7 @@ class CodeReviewAgent:
             "output": "",
             "history": {"context": history_context},
             "need_fix": need_fix,
+            "llm_error": "",
         }
 
         # 执行图

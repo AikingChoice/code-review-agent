@@ -145,8 +145,20 @@ def review_code(state: Dict[str, Any], llm: Any) -> Dict[str, Any]:
 {code}
 ```"""
 
-    response = llm.invoke(prompt)
-    content = response.content if hasattr(response, 'content') else str(response)
+    try:
+        response = llm.invoke(prompt)
+        content = response.content if hasattr(response, "content") else str(response)
+    except Exception as exc:
+        error_message = f"LLM 审查不可用: {exc}"
+        return {
+            **state,
+            "review_output": "",
+            "llm_error": error_message,
+            "messages": state.get("messages", []) + [{
+                "role": "system",
+                "content": f"{error_message}，已保留本地语法与安全扫描结果",
+            }],
+        }
 
     # 解析 LLM 返回的问题列表
     parsed_issues = parse_issues(content)
@@ -196,8 +208,19 @@ def generate_fix(state: Dict[str, Any], llm: Any) -> Dict[str, Any]:
 2. 保持原有逻辑不变
 3. 代码要完整可运行"""
 
-    response = llm.invoke(prompt)
-    content = response.content if hasattr(response, 'content') else str(response)
+    try:
+        response = llm.invoke(prompt)
+        content = response.content if hasattr(response, "content") else str(response)
+    except Exception as exc:
+        return {
+            **state,
+            "fixed_code": code,
+            "llm_error": f"LLM 修复不可用: {exc}",
+            "messages": state.get("messages", []) + [{
+                "role": "system",
+                "content": "LLM 修复不可用，返回原始代码并保留确定性检查结果",
+            }],
+        }
 
     # 提取代码块
     fixed_code = extract_code_block(content, language)
@@ -223,12 +246,18 @@ def format_code(state: Dict[str, Any], llm: Any) -> Dict[str, Any]:
     # 生成报告
     error_count = len([i for i in issues if i.get("severity") == "error"])
     warning_count = len([i for i in issues if i.get("severity") == "warning"])
+    llm_status = (
+        f"\n**降级状态**: {state['llm_error']}。以下报告仍包含本地确定性检查结果。\n"
+        if state.get("llm_error")
+        else ""
+    )
 
     report = f"""
 ## 审查报告
 
 **语言**: {language}
 **问题统计**: ❌ {error_count} 个错误 | ⚠️ {warning_count} 个警告
+{llm_status}
 
 ### 问题详情
 
@@ -259,6 +288,9 @@ def should_fix(state: Dict[str, Any]) -> str:
         "fix" if there are issues, "format" otherwise
     """
     if not state.get("need_fix", True):
+        return "format"
+
+    if state.get("llm_error"):
         return "format"
 
     issues = state.get("issues", [])

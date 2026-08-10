@@ -6,3 +6,6 @@ langchain-openai>=0.1.0
 
 # 环境变量
 python-dotenv>=1.0.0
+
+# 测试
+pytest>=8.0.0

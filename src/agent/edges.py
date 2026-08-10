@@ -10,7 +10,7 @@ def route_next(state: dict) -> str:
     语法检查后的路由
 
     Returns:
-        "review": 语法没问题，继续审查
+        "security": 继续执行安全扫描
         "fix": 语法有问题，跳到修复
     """
     issues = state.get("issues", [])
@@ -19,6 +19,6 @@ def route_next(state: dict) -> str:
         for i in issues
     )
 
-    if has_syntax_errors:
+    if has_syntax_errors and state.get("need_fix", True):
         return "fix"
-    return "review"
+    return "security"

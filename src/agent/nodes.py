@@ -13,6 +13,8 @@ import ast
 import subprocess
 from typing import Dict, Any
 
+from ..tools.security_scan import security_scan_tool
+
 
 def analyze_code(state: Dict[str, Any], llm: Any) -> Dict[str, Any]:
     """
@@ -93,6 +95,26 @@ def syntax_check(state: Dict[str, Any], llm: Any) -> Dict[str, Any]:
     }
 
 
+def security_check(state: Dict[str, Any], llm: Any) -> Dict[str, Any]:
+    """运行确定性安全扫描，并把结果写入统一问题列表。"""
+    result = security_scan_tool(
+        state.get("code", ""),
+        state.get("language", "unknown"),
+    )
+    issues = list(state.get("issues", []))
+    issues.extend(result["issues"])
+
+    return {
+        **state,
+        "issues": issues,
+        "security_risk": result["risk_level"],
+        "messages": state.get("messages", []) + [{
+            "role": "system",
+            "content": f"安全扫描完成，发现 {len(result['issues'])} 个问题",
+        }],
+    }
+
+
 def review_code(state: Dict[str, Any], llm: Any) -> Dict[str, Any]:
     """
     多维度代码审查
@@ -155,8 +177,8 @@ def generate_fix(state: Dict[str, Any], llm: Any) -> Dict[str, Any]:
         return {**state, "fixed_code": code}
 
     issues_text = "\n".join([
-        f"- 第{i+1}行: {issue['message']} → {issue.get('suggestion', '请修复')}"
-        for i, issue in enumerate(fixable_issues)
+        f"- 第{issue.get('line', '?')}行: {issue['message']} → {issue.get('suggestion', '请修复')}"
+        for issue in fixable_issues
     ])
 
     prompt = f"""根据以下审查意见修复代码，只输出修复后的完整代码：
@@ -236,6 +258,9 @@ def should_fix(state: Dict[str, Any]) -> str:
     Returns:
         "fix" if there are issues, "format" otherwise
     """
+    if not state.get("need_fix", True):
+        return "format"
+
     issues = state.get("issues", [])
     has_issues = any(i.get("severity") in ("error", "warning") for i in issues)
     return "fix" if has_issues else "format"
@@ -246,7 +271,7 @@ def should_fix(state: Dict[str, Any]) -> str:
 def detect_language(code: str) -> str:
     """检测代码语言"""
     code_lower = code.lower()
-    if "import " in code_lower and ("def " in code_lower or "class " in code_lower):
+    if "import " in code_lower or "def " in code_lower or "class " in code_lower:
         return "python"
     if "function" in code_lower or "const " in code_lower or "let " in code_lower:
         return "javascript"

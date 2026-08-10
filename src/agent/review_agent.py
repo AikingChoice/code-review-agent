@@ -10,10 +10,8 @@ Code Review Agent - 基于 LangGraph 状态机
 状态流转：
 analyze -> syntax_check -> review -> (fix) -> format -> END
 """
-import re
 from typing import TypedDict, Annotated
 from langgraph.graph import StateGraph, END
-from langgraph.prebuilt import create_react_agent
 from langchain_openai import ChatOpenAI
 from dotenv import load_dotenv
 
@@ -21,6 +19,7 @@ from ..memory.history import ConversationMemory
 from .nodes import (
     analyze_code,
     syntax_check,
+    security_check,
     review_code,
     generate_fix,
     format_code,
@@ -39,6 +38,7 @@ class AgentState(TypedDict):
     fixed_code: str
     output: str
     history: dict  # 记忆上下文
+    need_fix: bool
 
 
 class CodeReviewAgent:
@@ -77,6 +77,7 @@ class CodeReviewAgent:
         # 注册节点
         graph.add_node("analyze", lambda state: analyze_code(state, self.llm))
         graph.add_node("syntax_check", lambda state: syntax_check(state, self.llm))
+        graph.add_node("security_check", lambda state: security_check(state, self.llm))
         graph.add_node("review", lambda state: review_code(state, self.llm))
         graph.add_node("fix", lambda state: generate_fix(state, self.llm))
         graph.add_node("format", lambda state: format_code(state, self.llm))
@@ -84,12 +85,14 @@ class CodeReviewAgent:
         # 起点
         graph.set_entry_point("analyze")
 
+        graph.add_edge("analyze", "syntax_check")
+
         # 条件边
         graph.add_conditional_edges(
             "syntax_check",
             route_next,
             {
-                "review": "review",
+                "security": "security_check",
                 "fix": "fix",
             }
         )
@@ -104,6 +107,7 @@ class CodeReviewAgent:
         )
 
         # 固定边
+        graph.add_edge("security_check", "review")
         graph.add_edge("fix", "format")
         graph.add_edge("format", END)
 
@@ -132,6 +136,7 @@ class CodeReviewAgent:
             "fixed_code": "",
             "output": "",
             "history": {"context": history_context},
+            "need_fix": need_fix,
         }
 
         # 执行图

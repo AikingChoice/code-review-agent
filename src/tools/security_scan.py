@@ -3,6 +3,7 @@
 
 检查常见的安全问题
 """
+import ast
 import re
 from typing import Dict, Any, List
 
@@ -22,6 +23,8 @@ SQL_PATTERNS = [
     (r'execute\s*\(\s*f["\']', "SQL f-string 拼接", "high"),
     (r'cursor\.execute\s*\([^,)]+\+', "字符串拼接 SQL", "high"),
 ]
+
+SQL_KEYWORDS = ("select ", "insert ", "update ", "delete ", "drop ", "alter ")
 
 # 命令注入风险
 CMD_PATTERNS = [
@@ -85,7 +88,7 @@ def scan_sensitive(code: str) -> List[Dict]:
 
 
 def scan_sql_injection(code: str) -> List[Dict]:
-    """扫描 SQL 注入风险"""
+    """扫描 Python 中通过 f-string 或字符串拼接动态构造 SQL 的风险。"""
     issues = []
     lines = code.split("\n")
 
@@ -100,6 +103,40 @@ def scan_sql_injection(code: str) -> List[Dict]:
                     "message": f"SQL {desc}",
                     "suggestion": "使用参数化查询",
                 })
+
+    # 语法树能识别先构造 SQL、后执行的写法，避免仅匹配 execute(...)。
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return issues
+
+    reported_lines = {issue["line"] for issue in issues}
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.JoinedStr, ast.BinOp)):
+            continue
+        if isinstance(node, ast.BinOp) and not isinstance(node.op, ast.Add):
+            continue
+
+        static_text = " ".join(
+            value.value.lower()
+            for value in ast.walk(node)
+            if isinstance(value, ast.Constant) and isinstance(value.value, str)
+        )
+        if not any(keyword in static_text for keyword in SQL_KEYWORDS):
+            continue
+
+        line_number = getattr(node, "lineno", 0)
+        if line_number in reported_lines:
+            continue
+        reported_lines.add(line_number)
+        issues.append({
+            "line": line_number,
+            "severity": "high",
+            "type": "security",
+            "category": "sql-injection",
+            "message": "SQL 动态字符串拼接",
+            "suggestion": "使用参数化查询",
+        })
 
     return issues
 

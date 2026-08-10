@@ -6,6 +6,21 @@ from src.agent.review_agent import CodeReviewAgent
 from src.memory.history import ConversationMemory
 
 
+class FakeResponse:
+    def __init__(self, content: str):
+        self.content = content
+
+
+class FakeLLM:
+    def __init__(self, content: str = ""):
+        self.content = content
+        self.calls = 0
+
+    def invoke(self, prompt):
+        self.calls += 1
+        return FakeResponse(self.content)
+
+
 class TestSyntaxCheck:
     """语法检查测试"""
 
@@ -50,6 +65,13 @@ class TestSecurityScan:
         result = security_scan_tool(code)
 
         assert result["safe"] is False
+
+    def test_parameterized_sql_is_safe(self):
+        """参数化查询不应误报"""
+        code = 'cursor.execute("SELECT * FROM users WHERE id = %s", (user_id,))'
+        result = security_scan_tool(code)
+
+        assert result["safe"] is True
 
     def test_safe_code(self):
         """安全代码"""
@@ -110,6 +132,35 @@ class TestAgent:
         assert agent._detect_language("def foo(): pass") == "python"
         assert agent._detect_language("function foo() {}") == "javascript"
         assert agent._detect_language("fn main() {}") == "rust"
+
+    def test_graph_runs_complete_review_pipeline(self):
+        agent = CodeReviewAgent()
+        agent._llm = FakeLLM()
+
+        result = agent.review("def add(a, b):\n    return a + b")
+
+        assert result["language"] == "python"
+        assert "审查报告" in result["output"]
+        assert agent._llm.calls == 1
+
+    def test_no_fix_skips_fix_generation(self):
+        agent = CodeReviewAgent()
+        agent._llm = FakeLLM("1|1|warning|style|命名不清晰|使用描述性名称")
+
+        result = agent.review("import os\n\ndef f():\n    return 1", need_fix=False)
+
+        assert len(result["issues"]) == 1
+        assert result["fixed_code"] == ""
+        assert agent._llm.calls == 1
+
+    def test_security_tool_is_part_of_graph(self):
+        agent = CodeReviewAgent()
+        agent._llm = FakeLLM()
+
+        result = agent.review('password = "admin123"', need_fix=False)
+
+        assert any(issue.get("category") == "sensitive-info" for issue in result["issues"])
+        assert agent._llm.calls == 1
 
 
 if __name__ == "__main__":
